@@ -72,6 +72,7 @@ jobs:
           repository: ${{ github.repository }}
           version: ${{ steps.target.outputs.version }}
           force: ${{ inputs.force }}
+          dockerhub_user: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
           if [[ "$force" == "true" ]]; then
@@ -86,8 +87,24 @@ jobs:
             -H "Accept: application/vnd.oci.image.index.v1+json" \
             "https://ghcr.io/v2/${repository,,}/manifests/${version}")
           if [[ "$code" == "200" ]]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "镜像 ${version} 已存在，跳过构建"
+            # GHCR 已有该版本；再确认 Docker Hub 是否也已同步，缺失时仍要触发（docker.yml 会补推）。
+            hub_code="000"
+            if [[ -n "${dockerhub_user:-}" ]]; then
+              hub_token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${dockerhub_user}/toonflow-app:pull" 2>/dev/null \
+                | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).token??"")}catch{process.stdout.write("")}})' 2>/dev/null || true)
+              if [[ -n "$hub_token" ]]; then
+                hub_code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $hub_token" \
+                  -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+                  "https://registry-1.docker.io/v2/${dockerhub_user}/toonflow-app/manifests/${version}" 2>/dev/null || echo "000")
+              fi
+            fi
+            if [[ "$hub_code" == "200" || -z "${dockerhub_user:-}" ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "镜像 ${version} 已存在（GHCR + Docker Hub），跳过构建"
+            else
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              echo "GHCR 已有 ${version} 但 Docker Hub 缺失（HTTP $hub_code），将触发构建补推"
+            fi
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "镜像 ${version} 尚未发布（HTTP $code），将触发构建"
