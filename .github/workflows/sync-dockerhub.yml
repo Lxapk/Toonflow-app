@@ -53,32 +53,22 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "同步版本：$version"
 
-      - name: 等待 GHCR 镜像就绪
-        id: wait
+      - name: 校验 GHCR 镜像存在
         env:
-          token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ steps.target.outputs.version }}
           owner: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          repo="ghcr.io/${owner,,}/toonflow-app"
           authz=$(curl -fsS "https://ghcr.io/token?scope=repository:${owner,,}/toonflow-app:pull&service=ghcr.io")
           anon=$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).token??"")}catch{process.stdout.write("")}})' <<< "$authz")
-          # 上游发布新版本时构建与同步会被同时触发；构建约需 20 分钟，这里轮询等待，
-          # 最长 90 分钟，超时则失败退出（稍后定时任务还会重试）。
-          for i in $(seq 1 180); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $anon" \
-              -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
-              "https://ghcr.io/v2/${owner,,}/toonflow-app/manifests/${version}" || echo "000")
-            if [[ "$code" == "200" ]]; then
-              echo "GHCR 镜像已就绪：${version}"
-              exit 0
-            fi
-            echo "等待 GHCR 镜像 ${version}（HTTP $code，第 $i 次，30 秒后重试）"
-            sleep 30
-          done
-          echo "等待超时：GHCR 仍无 ${version} 镜像" >&2
-          exit 1
+          code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $anon" \
+            -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/${owner,,}/toonflow-app/manifests/${version}" || echo "000")
+          if [[ "$code" != "200" ]]; then
+            echo "GHCR 尚无 ${version} 镜像（HTTP $code），请先完成构建" >&2
+            exit 1
+          fi
+          echo "GHCR 镜像已就绪：${version}"
 
       - name: 设置 Buildx
         uses: docker/setup-buildx-action@v4.4.1

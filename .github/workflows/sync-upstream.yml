@@ -117,8 +117,9 @@ jobs:
           echo "已触发构建：v${version#v}"
 
       - name: 触发 Docker Hub 同步
-        # 镜像复制是幂等的：即使本次跳过了 GHCR 构建，也顺带确保 Docker Hub 已同步。
-        if: steps.target.outputs.version != ''
+        # 仅在跳过了 GHCR 构建（GHCR 已有该版本）时触发；
+        # 需要构建时由 docker.yml 的 merge 之后直接同步，避免与构建并发。
+        if: steps.check.outputs.skip == 'true'
         env:
           token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
