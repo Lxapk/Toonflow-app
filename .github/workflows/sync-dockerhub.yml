@@ -70,10 +70,38 @@ jobs:
           fi
           echo "GHCR 镜像已就绪：${version}"
 
+      - name: 检查 Docker Hub 是否已有该版本
+        id: check
+        env:
+          version: ${{ steps.target.outputs.version }}
+          hub_user: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          hub_repo="${hub_user,,}/toonflow-app"
+          auth=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${hub_repo}:pull")
+          tok=$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).token??"")}catch{process.stdout.write("")}})' <<< "$auth")
+          if [[ -z "$tok" ]]; then
+            echo "无法取得 Docker Hub 匿名令牌，按不存在处理" >&2
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $tok" \
+            -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://registry-1.docker.io/v2/${hub_repo}/manifests/${version}" || echo "000")
+          if [[ "$code" == "200" ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Docker Hub 已有 ${version}，跳过同步"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Docker Hub 尚无 ${version}（HTTP $code），将同步"
+          fi
+
       - name: 设置 Buildx
+        if: steps.check.outputs.exists != 'true'
         uses: docker/setup-buildx-action@v4.4.1
 
       - name: 登录 GHCR
+        if: steps.check.outputs.exists != 'true'
         uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
@@ -81,6 +109,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 登录 Docker Hub
+        if: steps.check.outputs.exists != 'true'
         uses: docker/login-action@v4.8.0
         with:
           registry: docker.io
@@ -88,6 +117,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: 复制清单并打标签
+        if: steps.check.outputs.exists != 'true'
         env:
           version: ${{ steps.target.outputs.version }}
           ghcr_owner: ${{ github.repository_owner }}
@@ -97,11 +127,15 @@ jobs:
           # Docker 要求仓库路径全小写；用户名仍按原样用于登录，仅镜像名转小写。
           ghcr_repo="ghcr.io/${ghcr_owner,,}/toonflow-app"
           hub_repo="docker.io/${hub_user,,}/toonflow-app"
+          args=(-t "$hub_repo:$version")
+          # 仅当该版本就是 GHCR 的 latest 时才在 Docker Hub 打 latest，
+          # 避免手动同步旧版本时把 Docker Hub 的 latest 回退。
+          v_digest=$(docker buildx imagetools inspect "$ghcr_repo:$version" --format '{{.Manifest.Digest}}')
+          l_digest=$(docker buildx imagetools inspect "$ghcr_repo:latest" --format '{{.Manifest.Digest}}' 2>/dev/null || true)
+          if [[ -n "$l_digest" && "$v_digest" == "$l_digest" ]]; then
+            args+=(-t "$hub_repo:latest")
+          fi
           echo "源：$ghcr_repo:$version"
-          echo "目标：$hub_repo:$version、$hub_repo:latest"
-          docker buildx imagetools create \
-            -t "$hub_repo:$version" \
-            -t "$hub_repo:latest" \
-            "$ghcr_repo:$version"
+          echo "目标：${args[*]}"
+          docker buildx imagetools create "${args[@]}" "$ghcr_repo:$version"
           docker buildx imagetools inspect "$hub_repo:$version"
-          docker buildx imagetools inspect "$hub_repo:latest"
