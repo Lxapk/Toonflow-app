@@ -73,11 +73,12 @@ jobs:
       - name: 复制清单并打标签
         env:
           version: ${{ steps.target.outputs.version }}
-          ghcr_repo: ghcr.io/${{ github.repository_owner }}/toonflow-app
+          ghcr_owner: ${{ github.repository_owner }}
           hub_user: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
-          # Docker Hub 仓库路径必须小写，用户名按原样用于登录、小写用于镜像名。
+          # Docker 要求仓库路径全小写；用户名仍按原样用于登录，仅镜像名转小写。
+          ghcr_repo="ghcr.io/${ghcr_owner,,}/toonflow-app"
           hub_repo="docker.io/${hub_user,,}/toonflow-app"
           echo "源：$ghcr_repo:$version"
           echo "目标：$hub_repo:$version、$hub_repo:latest"
