@@ -8,10 +8,6 @@ on:
       ref:
         description: 要构建的上游引用（标签或提交），留空则用上游最新正式版
         type: string
-      force:
-        description: 即使该版本已构建过也强制重建（仅维护用，勿频繁触发）
-        type: boolean
-        default: false
   push:
     tags:
       - "v*"
@@ -49,7 +45,6 @@ jobs:
       skip_reason: ${{ steps.resolve.outputs.skip_reason }}
       tags: ${{ steps.meta.outputs.tags }}
       labels: ${{ steps.meta.outputs.labels }}
-      dockerhub_image: ${{ steps.resolve.outputs.dockerhub_image }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -76,18 +71,10 @@ jobs:
           repository: ${{ github.repository }}
           upstream: ${{ env.upstream }}
           requested: ${{ inputs.ref }}
-          force: ${{ inputs.force }}
-          dockerhub_user: ${{ secrets.DOCKERHUB_USERNAME }}
           fingerprint: ${{ steps.fingerprint.outputs.fingerprint }}
         run: |
           set -euo pipefail
           echo "image=ghcr.io/${repository,,}" >> "$GITHUB_OUTPUT"
-          # Docker Hub 同步目标：docker.io/<用户名>/toonflow-app
-          dockerhub_image=""
-          if [[ -n "${dockerhub_user:-}" ]]; then
-            dockerhub_image="docker.io/${dockerhub_user}/toonflow-app"
-          fi
-          echo "dockerhub_image=${dockerhub_image}" >> "$GITHUB_OUTPUT"
 
           if [[ -n "$requested" ]]; then
             upstream_ref="v${requested#v}"
@@ -183,30 +170,6 @@ jobs:
           else
             echo "未能读取当前 latest 版本，按首次发布处理并更新 latest"
           fi
-          # Docker Hub 同步检查：GHCR 已有同版本镜像但 Docker Hub 缺该标签时，仍需重建以补推。
-          if [[ "$build" != "true" && ( -z "$current" || "$current" == "$version" ) && -n "$dockerhub_image" ]]; then
-            hub_repo="${dockerhub_image#docker.io/}"
-            hub_auth=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${hub_repo}:pull" 2>/dev/null \
-              | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).token??"")}catch{process.stdout.write("")}})' 2>/dev/null || true)
-            hub_code="000"
-            if [[ -n "$hub_auth" ]]; then
-              hub_code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $hub_auth" \
-                -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
-                "https://registry-1.docker.io/v2/${hub_repo}/manifests/${version}" 2>/dev/null || echo "000")
-            fi
-            if [[ "$hub_code" != "200" ]]; then
-              echo "Docker Hub 尚无 ${version}（HTTP $hub_code），将重建并同步"
-              build="true"
-              skip_reason=""
-            fi
-          fi
-
-          if [[ "${force:-}" == "true" && ( -z "$current" || "$current" == "$version" ) ]]; then
-            echo "手动强制重建，忽略已构建检查"
-            build="true"
-            skip_reason=""
-          fi
-
           if [[ "$build" != "true" ]]; then
             latest_tag="false"
           fi
@@ -219,9 +182,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6.2.0
         with:
-          images: |
-            ${{ steps.resolve.outputs.image }}
-            ${{ steps.resolve.outputs.dockerhub_image }}
+          images: ${{ steps.resolve.outputs.image }}
           flavor: |
             latest=false
           tags: |
@@ -389,13 +350,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 登录 Docker Hub
-        uses: docker/login-action@v4.8.0
-        with:
-          registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
       - name: 合并清单并打标签
         env:
           image: ${{ needs.prepare.outputs.image }}
@@ -414,7 +368,6 @@ jobs:
       - name: 记录结果
         env:
           image: ${{ needs.prepare.outputs.image }}
-          dockerhub_image: ${{ needs.prepare.outputs.dockerhub_image }}
           version: ${{ needs.prepare.outputs.version }}
           upstream_ref: ${{ needs.prepare.outputs.upstream_ref }}
           sha: ${{ needs.prepare.outputs.sha }}
@@ -424,12 +377,6 @@ jobs:
             echo ""
             echo "- 上游版本：\`${upstream_ref}\`（${sha}）"
             echo "- 镜像：\`${image}:${version}\`、\`${image}:latest\`"
-            if [[ -n "${dockerhub_image:-}" ]]; then
-              echo "- Docker Hub：\`${dockerhub_image}:${version}\`、\`${dockerhub_image}:latest\`"
-            fi
             echo ""
             echo "拉取：\`docker pull ${image}:${version}\`"
-            if [[ -n "${dockerhub_image:-}" ]]; then
-              echo "或：\`docker pull ${dockerhub_image}:${version}\`"
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
