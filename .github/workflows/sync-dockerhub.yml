@@ -74,9 +74,13 @@ jobs:
         env:
           version: ${{ steps.target.outputs.version }}
           ghcr_repo: ghcr.io/${{ github.repository_owner }}/toonflow-app
-          hub_repo: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/toonflow-app
+          hub_user: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
+          # Docker Hub 仓库路径必须小写，用户名按原样用于登录、小写用于镜像名。
+          hub_repo="docker.io/${hub_user,,}/toonflow-app"
+          echo "源：$ghcr_repo:$version"
+          echo "目标：$hub_repo:$version、$hub_repo:latest"
           docker buildx imagetools create \
             -t "$hub_repo:$version" \
             -t "$hub_repo:latest" \
